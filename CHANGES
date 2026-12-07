@@ -2,6 +2,8 @@ Version 1.1013:
 - Fix minimum perl version
 - Switch the build from Module::Install to plain ExtUtils::MakeMaker
 - Report bugs on GitHub Issues instead of RT
+- Move the author tests to xt/author, and test on GitHub Actions with perl
+  5.8 through the latest development release, on Linux, macOS and Windows
 
 Version 1.1012:
 - Fix Makefile.PL warning

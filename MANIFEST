@@ -13,3 +13,8 @@ t/case.t
 t/code.pl
 t/getargs.t
 t/nocache.t
+
+# Author tests
+xt/author/critic.t
+xt/author/pod-coverage.t
+xt/author/pod.t
