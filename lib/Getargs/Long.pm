@@ -6,7 +6,7 @@ use 5.008001;
 use strict;
 use warnings;
 
-our $VERSION = '1.1013';
+our $VERSION = '1.1100';
 
 use Log::Agent;
 use Data::Dumper;

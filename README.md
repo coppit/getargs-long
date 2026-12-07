@@ -67,7 +67,7 @@ Please report bugs and feature requests at
 ## Copyright
 
 Copyright (c) Mar 2 2001-Mar 20 2001 Raphael Manfredi. Copyright (c) Mar 20
-2001-2015 David Coppit. All rights reserved, save those granted by the
+2001-2026 David Coppit. All rights reserved, save those granted by the
 license. See the file LICENSE for licensing terms.
 
 ## Authors
