@@ -5,7 +5,8 @@ git checkout:
 $ git clone https://github.com/coppit/getargs-long.git
 
 Check for any open issues and recent test failures:
-- http://rt.cpan.org/Public/Dist/Display.html?Name=Getargs-Long
+- https://github.com/coppit/getargs-long/issues
+- Older tickets: https://rt.cpan.org/Public/Dist/Display.html?Name=Getargs-Long
 - http://www.cpantesters.org/distro/G/Getargs-Long.html
 
 Checklist for a release:

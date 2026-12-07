@@ -1073,6 +1073,9 @@ take arguments the way C<Getopt::Long> does to cope with this ordering
 problem (but it forces to spell out variables twice -- once for declaration,
 and once for specifying a pointer to it).
 
+Please report bugs and suggestions at
+L<https://github.com/coppit/getargs-long/issues>.
+
 =head1 RELATED MODULE
 
 See L<Params::Validate> for another take at parameter validation.  It is

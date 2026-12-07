@@ -1,5 +1,7 @@
 Version 1.1013:
 - Fix minimum perl version
+- Switch the build from Module::Install to plain ExtUtils::MakeMaker
+- Report bugs on GitHub Issues instead of RT
 
 Version 1.1012:
 - Fix Makefile.PL warning
