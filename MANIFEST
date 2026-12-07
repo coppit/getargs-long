@@ -1,4 +1,4 @@
-CHANGES
+Changes
 LICENSE
 MANIFEST
 Makefile.PL
@@ -14,6 +14,7 @@ t/getargs.t
 t/nocache.t
 
 # Author tests
+xt/author/changes.t
 xt/author/critic.t
 xt/author/pod-coverage.t
 xt/author/pod.t
