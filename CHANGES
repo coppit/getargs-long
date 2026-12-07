@@ -4,6 +4,7 @@ Version 1.1013:
 - Report bugs on GitHub Issues instead of RT
 - Move the author tests to xt/author, and test on GitHub Actions with perl
   5.8 through the latest development release, on Linux, macOS and Windows
+- Require perl 5.8.1, and enable warnings
 
 Version 1.1012:
 - Fix Makefile.PL warning

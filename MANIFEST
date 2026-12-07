@@ -10,7 +10,6 @@ lib/Getargs/Long.pm
 # Tests
 t/cache.t
 t/case.t
-t/code.pl
 t/getargs.t
 t/nocache.t
 
