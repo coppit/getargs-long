@@ -20,7 +20,7 @@ our @EXPORT = qw(getargs cgetargs xgetargs cxgetargs);
 # Packages that imported us with 'ignorecase', and so get case-insensitive argument names by default
 my %ignore = ();
 
-# Argument checking routines built by cgetargs() and cxgetargs(), indexed by "package::routine"
+# Argument checking routines built by cgetargs() and cxgetargs(), indexed by "file:line" of the call
 my %subcache = ();
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -59,14 +59,12 @@ sub getargs (\@@) ## no critic (ProhibitSubroutinePrototypes)
 #-----------------------------------------------------------------------------------------------------------------------
 
 # Like getargs(), but builds a routine to check the arguments on the first call, and reuses it after that. The routine
-# is cached under the caller's name, which an eval doesn't have.
+# is cached for the place cgetargs() is called from.
 sub cgetargs (\@@) ## no critic (ProhibitSubroutinePrototypes)
 {
-  # caller(1) gives the package-qualified name of the routine we're checking the arguments of
-  my $sub = (caller(1))[3];
-  logcroak "can't call cgetargs from within an eval" if $sub =~ /^\(eval/;
+  my (undef, $file, $line) = caller;
 
-  return _getargs(scalar(caller), 0, $sub, @_);
+  return _getargs(scalar(caller), 0, "$file:$line", @_);
 }
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -83,10 +81,9 @@ sub xgetargs (\@@) ## no critic (ProhibitSubroutinePrototypes)
 # built, so later changes to a default's value are not seen.
 sub cxgetargs (\@@) ## no critic (ProhibitSubroutinePrototypes)
 {
-  my $sub = (caller(1))[3];
-  logcroak "can't call cxgetargs from within an eval" if $sub =~ /^\(eval/;
+  my (undef, $file, $line) = caller;
 
-  return _getargs(scalar(caller), 1, $sub, @_);
+  return _getargs(scalar(caller), 1, "$file:$line", @_);
 }
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -95,7 +92,7 @@ sub cxgetargs (\@@) ## no critic (ProhibitSubroutinePrototypes)
 #
 #   $callpkg     The calling package
 #   $extended    True for xgetargs() and cxgetargs()
-#   $subname     The cache key, or '' to not cache
+#   $cache_key   Where the checking routine is cached, or '' to not cache
 #   $args        A reference to the argument list to parse
 #   \%switches   Optional: -strict, -inplace, -ignorecase and -extra
 #   @specs       The argument definitions
@@ -103,13 +100,13 @@ sub cxgetargs (\@@) ## no critic (ProhibitSubroutinePrototypes)
 # Returns the argument values in the order of @specs, followed by any extra arguments that weren't recognized.
 sub _getargs
 {
-  my ($callpkg, $extended, $subname, $args) = splice(@_, 0, 4);
+  my ($callpkg, $extended, $cache_key, $args) = splice(@_, 0, 4);
 
   logconfess "first argument must be a reference to the argument list" unless ref $args eq 'ARRAY';
 
-  if ($subname ne '')
+  if ($cache_key ne '')
   {
-    my $sref = $subcache{$subname};
+    my $sref = $subcache{$cache_key};
 
     if (defined $sref)
     {
@@ -117,7 +114,7 @@ sub _getargs
       return $sref->($args);
     }
 
-    logdbg 'info', "no cached subroutine yet for $subname";
+    logdbg 'info', "no cached subroutine yet for $cache_key";
   }
 
   my $case_insensitive = $ignore{$callpkg} ? 1 : 0;
@@ -179,13 +176,13 @@ sub _getargs
 
   my @arg_specs = _parse_specs(\@specs, $extended, $all_optional, $case_insensitive);
 
-  if ($subname ne '')
+  if ($cache_key ne '')
   {
-    my $code = _build_checker($subname, \@arg_specs, $case_insensitive, $strict, $inplace, $extra);
+    my $code = _build_checker($cache_key, \@arg_specs, $case_insensitive, $strict, $inplace, $extra);
 
     if (defined $code)
     {
-      $subcache{$subname} = $code;
+      $subcache{$cache_key} = $code;
       logdbg 'info', "calling newly built subroutine $code";
       return $code->($args);
     }
@@ -366,7 +363,7 @@ sub _key
 # check.
 sub _build_checker
 {
-  my ($subname, $arg_specs, $case_insensitive, $strict, $inplace, $extra) = @_;
+  my ($cache_key, $arg_specs, $case_insensitive, $strict, $inplace, $extra) = @_;
 
   my $lc = $case_insensitive ? 'lc' : '';
 
@@ -450,8 +447,8 @@ EOS
   my $code = eval $sub; ## no critic (ProhibitStringyEval)
   return $code unless chop($@);
 
-  logerr "can't create subroutine for checking args of $subname: $@";
-  logwarn "ignoring caching directive for $subname";
+  logerr "can't create subroutine for checking args at $cache_key: $@";
+  logwarn "ignoring caching directive for $cache_key";
 
   return;
 }
@@ -918,7 +915,7 @@ the same arguments, returns the same list.  The only difference is that
 the first time it is called, it builds a routine to process the arguments,
 and then calls it.
 
-On subsequent calls to cgetargs() for the same routine, the cached argument
+On subsequent calls to cgetargs() from the same place, the cached argument
 parsing routine is re-used to analyze the arguments.  For frequently called
 routines, this might be a win, even though Perl still needs to construct the
 argument list to cgetargs() and call it.
