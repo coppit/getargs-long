@@ -23,6 +23,8 @@ Revision history for Getargs-Long
     longer needed. Errors end in a period, as Perl's own do, warnings no
     longer start with "WARNING:", and unknown switches are listed in sorted
     order
+  - Modernize the tests: strict and warnings, and one test file for
+    xgetargs() and cxgetargs() instead of two copies
 
 1.1100  2026-12-07
   - Fix minimum perl version
