@@ -15,6 +15,10 @@ Revision history for Getargs-Long
     number, as the documentation promised, instead of any scalar
   - Reject a reference as an argument name, which the check for it missed,
     and fix "extend mode" in an error message
+  - Cache the parsed argument definitions instead of generating and
+    compiling Perl code for each cgetargs() and cxgetargs() call site, which
+    removes the Data::Dumper dependency and keeps code references given as
+    defaults instead of replacing them with a dummy routine
 
 1.1100  2026-12-07
   - Fix minimum perl version
