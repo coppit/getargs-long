@@ -7,6 +7,7 @@ use warnings;
 use Data::Dumper;
 use Exporter;
 use Log::Agent;
+use Scalar::Util qw(blessed);
 
 our @ISA = qw(Exporter);
 
@@ -334,9 +335,8 @@ sub _check_args
       next;
     }
 
-    my $ctype = ref $$cur;
-    my $ok = UNIVERSAL::isa($$cur, 'UNIVERSAL') ? $$cur->isa($type) : $ctype eq $type;
-    logxcroak 3, "argument '$name' must be of type $type but is $ctype" unless $ok;
+    my $ok = blessed($$cur) ? $$cur->isa($type) : ref $$cur eq $type;
+    logxcroak 3, "argument '$name' must be of type $type but is " . _describe_type($$cur) unless $ok;
   }
 
   _spot_unknown(\%args, 3) if $strict && scalar keys %args;
@@ -377,7 +377,6 @@ sub _build_checker
 :  my \@result;
 :  my \$cur;
 :  my \$isthere;
-:  my \$ctype;
 :  local \$Getargs::Long::dflt;
 :  my \$i = 0;
 :  logxcroak 3, "expected an even number of arguments" if \@\$aref_orig % 2;
@@ -550,9 +549,8 @@ EOS
     else
     {
       $code .= _q(<<"EOS");
-:  \$ctype = \$isthere ? ref \$\$cur : undef;
-:  logxcroak 3, "argument '$name' must be of type $type but is \$ctype"
-:    if $opt_is_there (UNIVERSAL::isa(\$\$cur, 'UNIVERSAL') ? !\$\$cur->isa('$type') : \$ctype ne '$type');
+:  logxcroak 3, "argument '$name' must be of type $type but is " . _describe_type(\$\$cur)
+:    if $opt_is_there (blessed(\$\$cur) ? !\$\$cur->isa('$type') : ref \$\$cur ne '$type');
 EOS
     }
   }
@@ -563,6 +561,16 @@ EOS
 EOS
 
   return $code;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# The type of a value, for error messages
+sub _describe_type
+{
+  my $value = shift;
+
+  return ref $value eq '' ? 'not a reference' : ref $value;
 }
 
 #-----------------------------------------------------------------------------------------------------------------------

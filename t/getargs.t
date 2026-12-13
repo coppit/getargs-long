@@ -1,7 +1,7 @@
 #!./perl
 
 use Getargs::Long;
-use Test::More tests => 12;
+use Test::More tests => 16;
 
 package BAR;
 
@@ -52,3 +52,17 @@ ok(!defined $y);
 is(ref $z,'ARRAY');
 is(ref $t,ref $FOO);
 
+
+# A class name is not an object of that class
+sub tryc {
+	my ($t) = cgetargs(@_, qw(t=FOO));
+	return $t;
+}
+
+eval { try(-x => 1, -t => 'FOO', -y => [], -z => 1) };
+like($@,qr/'t' must be of type FOO but is not a reference/);
+eval { tryc(-t => 'FOO') };
+like($@,qr/'t' must be of type FOO but is not a reference/);
+eval { tryc(-t => $BAR) };
+like($@,qr/'t' must be of type FOO but is BAR\b/);
+is(ref tryc(-t => $FOO),'FOO');

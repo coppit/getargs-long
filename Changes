@@ -5,6 +5,9 @@ Revision history for Getargs-Long
     comments, early returns, and the argument checking split out of
     _getargs() into smaller routines
   - Fix typos in the documentation
+  - Fix a class name such as 'FOO' passing the type check for an object of
+    that class, and say "not a reference" in the error message instead of
+    leaving the type blank
 
 1.1100  2026-12-07
   - Fix minimum perl version
