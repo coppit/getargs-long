@@ -7,7 +7,7 @@ use warnings;
 use Data::Dumper;
 use Exporter;
 use Log::Agent;
-use Scalar::Util qw(blessed);
+use Scalar::Util qw(blessed looks_like_number);
 
 our @ISA = qw(Exporter);
 
@@ -328,7 +328,8 @@ sub _check_args
 
     if ($type =~ /^[isn]$/)
     {
-      logxcroak 3, "argument '$name' must be scalar (type '$type') but is $$cur" if ref $$cur;
+      my $expected = _scalar_type_error($type, $$cur);
+      logxcroak 3, "argument '$name' must be $expected (type '$type') but is $$cur" if defined $expected;
       next;
     }
 
@@ -374,6 +375,7 @@ sub _build_checker
 :  my \@result;
 :  my \$cur;
 :  my \$isthere;
+:  my \$expected;
 :  local \$Getargs::Long::dflt;
 :  my \$i = 0;
 :  logxcroak 3, "expected an even number of arguments" if \@\$aref_orig % 2;
@@ -536,11 +538,13 @@ EOS
     }
 
     my $opt_is_there = $optional ? '$isthere &&' : '';
+    my $isthere_or_undef = $optional ? '!$isthere ? undef :' : '';
 
     if ($type =~ /^[isn]$/)
     {
       $code .= _q(<<"EOS");
-:  logxcroak 3, "argument '$name' must be scalar (type '$type') but is \$\$cur" if $opt_is_there ref \$\$cur;
+:  \$expected = $isthere_or_undef _scalar_type_error('$type', \$\$cur);
+:  logxcroak 3, "argument '$name' must be \$expected (type '$type') but is \$\$cur" if defined \$expected;
 EOS
     }
     else
@@ -558,6 +562,20 @@ EOS
 EOS
 
   return $code;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Check a value against the scalar types: 'i' for an integer, 'n' for a number, 's' for anything else that isn't a
+# reference. Returns what was expected if the value doesn't match, or undef if it does.
+sub _scalar_type_error
+{
+  my ($type, $value) = @_;
+
+  return 'scalar' if ref $value;
+  return 'an integer' if $type eq 'i' && $value !~ /\A[+-]?\d+\z/;
+  return 'a number' if $type eq 'n' && !looks_like_number($value);
+  return;
 }
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -833,18 +851,17 @@ etc... are mandatory.  If I<arg_spec1> is only a name, then it specifies
 a mandatory formal argument of that name, which can be of any type, even
 undef.  If the name is followed by C<=type> then C<type> specifies the
 argument type: usually a reference type, unless 'i', 'n' or 's' is used
-for integer, natural and string scalars.
-
-Currently, types 'i', 'n' and 's' all mean the same thing: that the
-argument must be a scalar.  A future implementation will probably ensure
-'i' and 'n' hold integers and natural numbers respectively, 's' being
-the placeholder for anything else that is defined.
+for integer, number and string scalars.  An integer is optionally signed
+decimal digits, and a number is anything Perl takes as one
+(L<Scalar::Util/looks_like_number>).  A string is any defined value that
+isn't a reference.
 
 For instance:
 
     foo               expects mandatory "foo" of "-foo" argument (undef ok)
     foo=s             idem, and argument cannot be undef or reference
     foo=i             value of argument -foo must be an integer
+    foo=n             value of argument -foo must be a number
     foo=My::Package   foo is a blessed object, inheriting from My::Package
     foo=ARRAY         foo is an ARRAY reference
 
@@ -950,10 +967,12 @@ the caller will also be able to spell it as he wishes.
 The I<type> is encoded as follows:
 
     "i"      mandatory integer (scalar)
+    "n"      mandatory number (scalar)
     "s"      mandatory string (scalar)
     "TYPE"   mandatory ref of type TYPE, or heir of type TYPE
     undef    unspecified type, but mandatory argument
     ["i"]    optional integer
+    ["n"]    optional number
     ["s"]    optional string
     ["TYPE"] optional ref of type TYPE, or heir of type TYPE
 
@@ -1082,10 +1101,6 @@ specify are ignored and forced to false.
 =back
 
 =head1 BUGS
-
-Currently, types 'i', 'n' and 's' all mean the same thing, but that will
-change.  Don't take the current implementation's deficiency as an excuse
-for lamely specifying your scalar types.
 
 You must be careful in this implementation to list options and variables
 in the very same order.  Some day, I will probably add another routine to

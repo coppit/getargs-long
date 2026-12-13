@@ -11,6 +11,8 @@ Revision history for Getargs-Long
   - Cache cgetargs() and cxgetargs() routines per call site instead of per
     subroutine name, so anonymous subroutines no longer share one routine,
     and allow calling them in an eval
+  - Check the 'i' and 'n' types: 'i' now requires an integer and 'n' a
+    number, as the documentation promised, instead of any scalar
 
 1.1100  2026-12-07
   - Fix minimum perl version

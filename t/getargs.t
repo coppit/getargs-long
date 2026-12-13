@@ -1,7 +1,7 @@
 #!./perl
 
 use Getargs::Long;
-use Test::More tests => 16;
+use Test::More tests => 26;
 
 package BAR;
 
@@ -66,3 +66,19 @@ like($@,qr/'t' must be of type FOO but is not a reference/);
 eval { tryc(-t => $BAR) };
 like($@,qr/'t' must be of type FOO but is BAR\b/);
 is(ref tryc(-t => $FOO),'FOO');
+
+# Integer and number types, checked by both the interpreted and the cached routines
+sub nums { my @r = getargs(@_, [qw(i=i n=n)]); return "@r" }
+sub cnums { my @r = cgetargs(@_, [qw(i=i n=n)]); return "@r" }
+
+foreach my $f (\&nums, \&cnums) {
+	is($f->(i => -3, n => '-20.4'), '-3 -20.4');
+	eval { $f->(i => 'abc') };
+	like($@,qr/'i' must be an integer \(type 'i'\) but is abc/);
+	eval { $f->(i => 1.5) };
+	like($@,qr/'i' must be an integer/);
+	eval { $f->(n => '1x') };
+	like($@,qr/'n' must be a number \(type 'n'\) but is 1x/);
+	eval { $f->(n => []) };
+	like($@,qr/'n' must be scalar/);
+}
