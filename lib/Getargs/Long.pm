@@ -7,6 +7,7 @@ use warnings;
 use Data::Dumper;
 use Exporter;
 use Log::Agent;
+use Scalar::Util qw(blessed looks_like_number);
 
 our @ISA = qw(Exporter);
 
@@ -19,7 +20,7 @@ our @EXPORT = qw(getargs cgetargs xgetargs cxgetargs);
 # Packages that imported us with 'ignorecase', and so get case-insensitive argument names by default
 my %ignore = ();
 
-# Argument checking routines built by cgetargs() and cxgetargs(), indexed by "package::routine"
+# Argument checking routines built by cgetargs() and cxgetargs(), indexed by "file:line" of the call
 my %subcache = ();
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -58,14 +59,12 @@ sub getargs (\@@) ## no critic (ProhibitSubroutinePrototypes)
 #-----------------------------------------------------------------------------------------------------------------------
 
 # Like getargs(), but builds a routine to check the arguments on the first call, and reuses it after that. The routine
-# is cached under the caller's name, which an eval doesn't have.
+# is cached for the place cgetargs() is called from.
 sub cgetargs (\@@) ## no critic (ProhibitSubroutinePrototypes)
 {
-  # caller(1) gives the package-qualified name of the routine we're checking the arguments of
-  my $sub = (caller(1))[3];
-  logcroak "can't call cgetargs from within an eval" if $sub =~ /^\(eval/;
+  my (undef, $file, $line) = caller;
 
-  return _getargs(scalar(caller), 0, $sub, @_);
+  return _getargs(scalar(caller), 0, "$file:$line", @_);
 }
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -82,10 +81,9 @@ sub xgetargs (\@@) ## no critic (ProhibitSubroutinePrototypes)
 # built, so later changes to a default's value are not seen.
 sub cxgetargs (\@@) ## no critic (ProhibitSubroutinePrototypes)
 {
-  my $sub = (caller(1))[3];
-  logcroak "can't call cxgetargs from within an eval" if $sub =~ /^\(eval/;
+  my (undef, $file, $line) = caller;
 
-  return _getargs(scalar(caller), 1, $sub, @_);
+  return _getargs(scalar(caller), 1, "$file:$line", @_);
 }
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -94,7 +92,7 @@ sub cxgetargs (\@@) ## no critic (ProhibitSubroutinePrototypes)
 #
 #   $callpkg     The calling package
 #   $extended    True for xgetargs() and cxgetargs()
-#   $subname     The cache key, or '' to not cache
+#   $cache_key   Where the checking routine is cached, or '' to not cache
 #   $args        A reference to the argument list to parse
 #   \%switches   Optional: -strict, -inplace, -ignorecase and -extra
 #   @specs       The argument definitions
@@ -102,13 +100,13 @@ sub cxgetargs (\@@) ## no critic (ProhibitSubroutinePrototypes)
 # Returns the argument values in the order of @specs, followed by any extra arguments that weren't recognized.
 sub _getargs
 {
-  my ($callpkg, $extended, $subname, $args) = splice(@_, 0, 4);
+  my ($callpkg, $extended, $cache_key, $args) = splice(@_, 0, 4);
 
   logconfess "first argument must be a reference to the argument list" unless ref $args eq 'ARRAY';
 
-  if ($subname ne '')
+  if ($cache_key ne '')
   {
-    my $sref = $subcache{$subname};
+    my $sref = $subcache{$cache_key};
 
     if (defined $sref)
     {
@@ -116,7 +114,7 @@ sub _getargs
       return $sref->($args);
     }
 
-    logdbg 'info', "no cached subroutine yet for $subname";
+    logdbg 'info', "no cached subroutine yet for $cache_key";
   }
 
   my $case_insensitive = $ignore{$callpkg} ? 1 : 0;
@@ -173,18 +171,18 @@ sub _getargs
   else
   {
     @specs = @_;
-    logcroak "must supply an even amount of arguments in extend mode" if $extended && (@specs % 2);
+    logcroak "must supply an even amount of arguments in extended mode" if $extended && (@specs % 2);
   }
 
   my @arg_specs = _parse_specs(\@specs, $extended, $all_optional, $case_insensitive);
 
-  if ($subname ne '')
+  if ($cache_key ne '')
   {
-    my $code = _build_checker($subname, \@arg_specs, $case_insensitive, $strict, $inplace, $extra);
+    my $code = _build_checker($cache_key, \@arg_specs, $case_insensitive, $strict, $inplace, $extra);
 
     if (defined $code)
     {
-      $subcache{$subname} = $code;
+      $subcache{$cache_key} = $code;
       logdbg 'info', "calling newly built subroutine $code";
       return $code->($args);
     }
@@ -237,11 +235,12 @@ sub _parse_specs
       $optional = $all_optional;
     }
 
+    logcroak "argument name must be scalar, not $name" if ref $name;
+
     $name = lc($name) if $case_insensitive;
     $name =~ s/^-//;
 
     logcroak "argument name cannot be empty" if $name eq '';
-    logcroak "argument name must be scalar, not $name" if ref $name;
     logcroak "duplicate argument definition for '$name'" if $seen{$name}++;
 
     push @arg_specs, [$name, $type, $optional, $dflt];
@@ -330,13 +329,13 @@ sub _check_args
 
     if ($type =~ /^[isn]$/)
     {
-      logxcroak 3, "argument '$name' must be scalar (type '$type') but is $$cur" if ref $$cur;
+      my $expected = _scalar_type_error($type, $$cur);
+      logxcroak 3, "argument '$name' must be $expected (type '$type') but is $$cur" if defined $expected;
       next;
     }
 
-    my $ctype = ref $$cur;
-    my $ok = UNIVERSAL::isa($$cur, 'UNIVERSAL') ? $$cur->isa($type) : $ctype eq $type;
-    logxcroak 3, "argument '$name' must be of type $type but is $ctype" unless $ok;
+    my $ok = blessed($$cur) ? $$cur->isa($type) : ref $$cur eq $type;
+    logxcroak 3, "argument '$name' must be of type $type but is " . _describe_type($$cur) unless $ok;
   }
 
   _spot_unknown(\%args, 3) if $strict && scalar keys %args;
@@ -366,7 +365,7 @@ sub _key
 # check.
 sub _build_checker
 {
-  my ($subname, $arg_specs, $case_insensitive, $strict, $inplace, $extra) = @_;
+  my ($cache_key, $arg_specs, $case_insensitive, $strict, $inplace, $extra) = @_;
 
   my $lc = $case_insensitive ? 'lc' : '';
 
@@ -377,7 +376,7 @@ sub _build_checker
 :  my \@result;
 :  my \$cur;
 :  my \$isthere;
-:  my \$ctype;
+:  my \$expected;
 :  local \$Getargs::Long::dflt;
 :  my \$i = 0;
 :  logxcroak 3, "expected an even number of arguments" if \@\$aref_orig % 2;
@@ -451,8 +450,8 @@ EOS
   my $code = eval $sub; ## no critic (ProhibitStringyEval)
   return $code unless chop($@);
 
-  logerr "can't create subroutine for checking args of $subname: $@";
-  logwarn "ignoring caching directive for $subname";
+  logerr "can't create subroutine for checking args at $cache_key: $@";
+  logwarn "ignoring caching directive for $cache_key";
 
   return;
 }
@@ -540,19 +539,20 @@ EOS
     }
 
     my $opt_is_there = $optional ? '$isthere &&' : '';
+    my $isthere_or_undef = $optional ? '!$isthere ? undef :' : '';
 
     if ($type =~ /^[isn]$/)
     {
       $code .= _q(<<"EOS");
-:  logxcroak 3, "argument '$name' must be scalar (type '$type') but is \$\$cur" if $opt_is_there ref \$\$cur;
+:  \$expected = $isthere_or_undef _scalar_type_error('$type', \$\$cur);
+:  logxcroak 3, "argument '$name' must be \$expected (type '$type') but is \$\$cur" if defined \$expected;
 EOS
     }
     else
     {
       $code .= _q(<<"EOS");
-:  \$ctype = \$isthere ? ref \$\$cur : undef;
-:  logxcroak 3, "argument '$name' must be of type $type but is \$ctype"
-:    if $opt_is_there (UNIVERSAL::isa(\$\$cur, 'UNIVERSAL') ? !\$\$cur->isa('$type') : \$ctype ne '$type');
+:  logxcroak 3, "argument '$name' must be of type $type but is " . _describe_type(\$\$cur)
+:    if $opt_is_there (blessed(\$\$cur) ? !\$\$cur->isa('$type') : ref \$\$cur ne '$type');
 EOS
     }
   }
@@ -563,6 +563,30 @@ EOS
 EOS
 
   return $code;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Check a value against the scalar types: 'i' for an integer, 'n' for a number, 's' for anything else that isn't a
+# reference. Returns what was expected if the value doesn't match, or undef if it does.
+sub _scalar_type_error
+{
+  my ($type, $value) = @_;
+
+  return 'scalar' if ref $value;
+  return 'an integer' if $type eq 'i' && $value !~ /\A[+-]?\d+\z/;
+  return 'a number' if $type eq 'n' && !looks_like_number($value);
+  return;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# The type of a value, for error messages
+sub _describe_type
+{
+  my $value = shift;
+
+  return ref $value eq '' ? 'not a reference' : ref $value;
 }
 
 #-----------------------------------------------------------------------------------------------------------------------
@@ -828,18 +852,17 @@ etc... are mandatory.  If I<arg_spec1> is only a name, then it specifies
 a mandatory formal argument of that name, which can be of any type, even
 undef.  If the name is followed by C<=type> then C<type> specifies the
 argument type: usually a reference type, unless 'i', 'n' or 's' is used
-for integer, natural and string scalars.
-
-Currently, types 'i', 'n' and 's' all mean the same thing: that the
-argument must be a scalar.  A future implementation will probably ensure
-'i' and 'n' hold integers and natural numbers respectively, 's' being
-the placeholder for anything else that is defined.
+for integer, number and string scalars.  An integer is optionally signed
+decimal digits, and a number is anything Perl takes as one
+(L<Scalar::Util/looks_like_number>).  A string is any defined value that
+isn't a reference.
 
 For instance:
 
     foo               expects mandatory "foo" of "-foo" argument (undef ok)
     foo=s             idem, and argument cannot be undef or reference
     foo=i             value of argument -foo must be an integer
+    foo=n             value of argument -foo must be a number
     foo=My::Package   foo is a blessed object, inheriting from My::Package
     foo=ARRAY         foo is an ARRAY reference
 
@@ -910,7 +933,7 @@ the same arguments, returns the same list.  The only difference is that
 the first time it is called, it builds a routine to process the arguments,
 and then calls it.
 
-On subsequent calls to cgetargs() for the same routine, the cached argument
+On subsequent calls to cgetargs() from the same place, the cached argument
 parsing routine is re-used to analyze the arguments.  For frequently called
 routines, this might be a win, even though Perl still needs to construct the
 argument list to cgetargs() and call it.
@@ -945,10 +968,12 @@ the caller will also be able to spell it as he wishes.
 The I<type> is encoded as follows:
 
     "i"      mandatory integer (scalar)
+    "n"      mandatory number (scalar)
     "s"      mandatory string (scalar)
     "TYPE"   mandatory ref of type TYPE, or heir of type TYPE
     undef    unspecified type, but mandatory argument
     ["i"]    optional integer
+    ["n"]    optional number
     ["s"]    optional string
     ["TYPE"] optional ref of type TYPE, or heir of type TYPE
 
@@ -1077,10 +1102,6 @@ specify are ignored and forced to false.
 =back
 
 =head1 BUGS
-
-Currently, types 'i', 'n' and 's' all mean the same thing, but that will
-change.  Don't take the current implementation's deficiency as an excuse
-for lamely specifying your scalar types.
 
 You must be careful in this implementation to list options and variables
 in the very same order.  Some day, I will probably add another routine to

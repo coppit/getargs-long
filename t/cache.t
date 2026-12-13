@@ -1,7 +1,7 @@
 #!/usr/bin/perl
 
 use Getargs::Long qw(ignorecase);
-use Test::More tests => 19;
+use Test::More tests => 22;
 
 ## same test case as t/nocache.t, only with c*() routines.
 
@@ -95,3 +95,10 @@ eval {
 };
 like($@,qr/\bswitch: -extraarg\b/);
 
+
+# Each call site has its own cached routine, even in anonymous subroutines and evals
+my $anon_x = sub { cgetargs(@_, qw(x)) };
+my $anon_y = sub { cxgetargs(@_, y => ['s', 'default']) };
+is(join(',', $anon_x->(x => 1)), '1');
+is(join(',', eval { $anon_y->() }), 'default');
+is(join(',', eval { cgetargs(@{[z => 3]}, qw(z)) }), '3');
