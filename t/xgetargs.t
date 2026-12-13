@@ -123,4 +123,5 @@ sub defaults
 my ($cb, $h) = defaults();
 is($cb->(), 42);
 $h->{n} = 2;
-is((defaults())[1]{n}, 1);
+my @again = defaults();
+is($again[1]{n}, 1);
