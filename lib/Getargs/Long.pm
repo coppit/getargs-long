@@ -501,6 +501,8 @@ way to get at the parameters within the routine, and yields concise
 descriptions for the common cases of all-mandatory and all-optional
 parameter lists.
 
+Modern Perl has other ways to do this.  See L</ALTERNATIVES>.
+
 The getargs() family parses the argument definitions on every call, which is
 fine for infrequently called routines.  The cgetargs() family parses them the
 first time and caches the result, which is up to twice as fast.
@@ -911,11 +913,56 @@ and once for specifying a pointer to it).
 Please report bugs and suggestions at
 L<https://github.com/coppit/getargs-long/issues>.
 
-=head1 RELATED MODULE
+=head1 ALTERNATIVES
 
-See L<Params::Validate> for another take at parameter validation.  It is
-a completely independent module, developed by Dave Rolsky, which may
-also interest you.  Its interface and purpose are different though.
+This module predates the common alternatives, which now cover most of what
+it does.  For new code, consider:
+
+=over 4
+
+=item L<Type::Params>
+
+Its C<signature_for> with C<named> and C<named_to_list> checks named
+arguments against L<Type::Tiny> types (or any class name) and returns them
+in order, as getargs() does.  It supports defaults, optional arguments,
+unknown-argument errors and, in recent versions, a leading C<-> on names
+(C<allow_dash>).  It is several times faster than cgetargs().
+
+    use Type::Params qw(signature_for);
+    use Types::Standard qw(Int Num);
+
+    signature_for f => (
+        named         => [ x => Int, z => Num, { default => -20.4 } ],
+        named_to_list => 1,
+    );
+
+    sub f {
+        my ($x, $z) = @_;
+        ...
+    }
+
+=item L<Params::ValidationCompiler>
+
+Its C<validation_for> with C<named_to_list> does the same with Type::Tiny,
+Specio or Moose types.  The older L<Params::Validate> returns a hash
+instead.
+
+=item Subroutine signatures
+
+Perl 5.44 added named parameters to signatures, as an experiment
+(C<experimental::signature_named_parameters>):
+
+    sub f (:$x, :$z = -20.4) { ... }
+
+A named parameter without a default is mandatory, and unknown names are an
+error, but there is no type checking.
+
+=back
+
+What Getargs::Long still offers is a one-line specification such as
+C<qw(port=i server=HTTP::Server)>, a leading C<-> on names on any version,
+case-insensitive names, and leaving unknown arguments in C<@_>
+(C<-inplace>), with no dependencies outside the Perl core.
 
 =head1 LICENSE
 
@@ -933,7 +980,7 @@ E<lt>david@coppit.orgE<gt>.
 
 =head1 SEE ALSO
 
-L<Params::Validate>
+L<Type::Params>, L<Params::Validate>, L<Params::ValidationCompiler>
 
 =cut
 
