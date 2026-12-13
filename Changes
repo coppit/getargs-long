@@ -1,5 +1,11 @@
 Revision history for Getargs-Long
 
+1.1101  Not Released
+  - Restyle the code: 120-column lines, two-space indents, separator
+    comments, early returns, and the argument checking split out of
+    _getargs() into smaller routines
+  - Fix typos in the documentation
+
 1.1100  2026-12-07
   - Fix minimum perl version
   - Switch the build from Module::Install to plain ExtUtils::MakeMaker

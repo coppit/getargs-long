@@ -1,596 +1,618 @@
-# -*- Mode: perl -*-
-
 package Getargs::Long;
 
 use 5.008001;
 use strict;
 use warnings;
 
+use Data::Dumper;
+use Exporter;
+use Log::Agent;
+
+our @ISA = qw(Exporter);
+
 our $VERSION = '1.1100';
 
-use Log::Agent;
-use Data::Dumper;
-
-require Exporter;
-our @ISA = qw(Exporter);
 our @EXPORT = qw(getargs cgetargs xgetargs cxgetargs);
 
-#
-# %ignore
-#
-# Cache whether argument names are to be handled case-insensitively or not,
-# on a package basis.  Default is case-sensitive processing.
-#
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Packages that imported us with 'ignorecase', and so get case-insensitive argument names by default
 my %ignore = ();
 
-#
-# ->import
-#
-# Trap Exporter's one to handle 'ignorecase' here (or lack thereof).
-# Then use ->export_to_level() to tell Exporter to continue the export
-# as if its import method had been called directly via inheritance.
-#
-sub import {
-	my $module = shift;
-	my @syms = grep($_ ne 'ignorecase', @_);
-	my $callpkg = caller;
-
-	if (@syms == @_) {			# There was no "ignorecase" seen
-		delete $ignore{$callpkg};
-		logdbg 'info', "will process arguments case-sensitively in $callpkg";
-	} else {
-		$ignore{$callpkg} = 1;
-		logdbg 'info', "will process arguments case-insensitively in $callpkg";
-	}
-
-	Getargs::Long->export_to_level(1, $module, @syms);
-}
-
-#
-# %subcache
-#
-# Cache validation routine, indexed by "package::routine".
-#
+# Argument checking routines built by cgetargs() and cxgetargs(), indexed by "package::routine"
 my %subcache = ();
 
-#
-# getargs
-#
-# Parse arguments for subroutine, and validate them if typechecking requested.
-# Optional arguments with no default return undef.  Mandatory arguments cannot
-# be undefined.
-#
-sub getargs (\@@) { _getargs(scalar(caller), 0, "", @_) } ## no critic (ProhibitSubroutinePrototypes)
+#-----------------------------------------------------------------------------------------------------------------------
 
-#
-# cgetargs
-#
-# Same as getargs, but cache data for next call.
-#
-# When called from within an eval, caching is not possible, so this routine
-# must not be called.
-#
-sub cgetargs (\@@) { ## no critic (ProhibitSubroutinePrototypes)
-	my $sub = (caller(1))[3];	# Anomaly in caller(), will also get pkg name
-	logcroak "can't call cgetargs from within an eval"
-		if $sub =~ /^\(eval/;
-	_getargs(scalar(caller), 0, $sub, @_)
+# Handle the 'ignorecase' import tag, then let Exporter export the rest as if its import() had been called directly
+sub import
+{
+  my $module = shift;
+  my @syms = grep { $_ ne 'ignorecase' } @_;
+  my $callpkg = caller;
+
+  if (@syms == @_)
+  {
+    delete $ignore{$callpkg};
+    logdbg 'info', "will process arguments case-sensitively in $callpkg";
+  }
+  else
+  {
+    $ignore{$callpkg} = 1;
+    logdbg 'info', "will process arguments case-insensitively in $callpkg";
+  }
+
+  Getargs::Long->export_to_level(1, $module, @syms);
+
+  return;
 }
 
-#
-# xgetargs
-#
-# Like getargs(), but with extended specifications allowing to specify
-# defaults for non-mandatory arguments.
-#
-sub xgetargs (\@@) { _getargs(scalar(caller), 1, "", @_) } ## no critic (ProhibitSubroutinePrototypes)
+#-----------------------------------------------------------------------------------------------------------------------
 
-#
-# cxgetargs
-#
-# Like cgetargs(), but with extended specifications allowing to specify
-# defaults for non-mandatory arguments.  Be careful: those defaults are
-# deep-cloned and "frozen", so to speak.
-#
-# When called from within an eval, caching is not possible, so this routine
-# must not be called.
-#
-sub cxgetargs (\@@) { ## no critic (ProhibitSubroutinePrototypes)
-	my $sub = (caller(1))[3];	# Anomaly in caller(), will also get pkg name
-	logcroak "can't call cxgetargs from within an eval"
-		if $sub =~ /^\(eval/;
-	_getargs(scalar(caller), 1, $sub, @_)
+# Optional arguments with no default return undef. Mandatory arguments with a type can't be undef.
+sub getargs (\@@) ## no critic (ProhibitSubroutinePrototypes)
+{
+  return _getargs(scalar(caller), 0, '', @_);
 }
 
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Like getargs(), but builds a routine to check the arguments on the first call, and reuses it after that. The routine
+# is cached under the caller's name, which an eval doesn't have.
+sub cgetargs (\@@) ## no critic (ProhibitSubroutinePrototypes)
+{
+  # caller(1) gives the package-qualified name of the routine we're checking the arguments of
+  my $sub = (caller(1))[3];
+  logcroak "can't call cgetargs from within an eval" if $sub =~ /^\(eval/;
+
+  return _getargs(scalar(caller), 0, $sub, @_);
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Like getargs(), but with extended specifications that can give defaults for optional arguments
+sub xgetargs (\@@) ## no critic (ProhibitSubroutinePrototypes)
+{
+  return _getargs(scalar(caller), 1, '', @_);
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Like cgetargs(), but with extended specifications. The defaults are deep-copied into the cached routine when it is
+# built, so later changes to a default's value are not seen.
+sub cxgetargs (\@@) ## no critic (ProhibitSubroutinePrototypes)
+{
+  my $sub = (caller(1))[3];
+  logcroak "can't call cxgetargs from within an eval" if $sub =~ /^\(eval/;
+
+  return _getargs(scalar(caller), 1, $sub, @_);
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# The work behind the getargs() routines. The arguments are:
 #
-# _getargs
+#   $callpkg     The calling package
+#   $extended    True for xgetargs() and cxgetargs()
+#   $subname     The cache key, or '' to not cache
+#   $args        A reference to the argument list to parse
+#   \%switches   Optional: -strict, -inplace, -ignorecase and -extra
+#   @specs       The argument definitions
 #
-# Factorized work for *getargs() routines
-#
-# Our signature is:
-#
-#    _getargs(
-#		# arguments added by our wrappers
-#		$callpkg, $extended, $subname,
-#		# argument list to parse
-#		\@x,
-#		# optional switches
-#		{
-#			-strict			=> 1,		# unknown switches are fatal
-#			-inplace		=> 1,		# edit \@x inplace: remove parsed args
-#			-ignorecase		=> 1,		# override package's global
-#			-extra			=> 0,		# suppress return of extra arguments
-#		},
-#		# argument definition list
-#		<variable>
-#	);
-#
-# With:
-#   $callpkg        Calling package
-#   $extended       Are they using x*getargs()?
-#   $subname        Cache key, if we use it
-#
-# Returns the list of values in the same order given in the definition list
-# (the <variable> part), followed by the extra arguments we did not recognize,
-# with leading '-' removal and transformation to lowercase if ignorecase is on.
-#
-sub _getargs {
-	my ($callpkg, $extended, $subname, $args) = splice(@_, 0, 4);
+# Returns the argument values in the order of @specs, followed by any extra arguments that weren't recognized.
+sub _getargs
+{
+  my ($callpkg, $extended, $subname, $args) = splice(@_, 0, 4);
 
-	logconfess "first argument must be a reference to the argument list"
-		unless ref $args eq 'ARRAY';
+  logconfess "first argument must be a reference to the argument list" unless ref $args eq 'ARRAY';
 
-	#
-	# Check cache if told to do so.
-	#
+  if ($subname ne '')
+  {
+    my $sref = $subcache{$subname};
 
-	if ($subname ne '') {
-		my $sref = $subcache{$subname};
-		if (defined $sref) {
-			logdbg 'info', "calling cached subroutine $sref";
-			return &$sref($args);
-		} else {
-			logdbg 'info', "no cached subroutine yet for $subname";
-		}
-	}
+    if (defined $sref)
+    {
+      logdbg 'info', "calling cached subroutine $sref";
+      return $sref->($args);
+    }
 
-	#
-	# Nothing in cache, or cache was disabled.
-	#
+    logdbg 'info', "no cached subroutine yet for $subname";
+  }
 
-	my $case_insensitive = $ignore{$callpkg} ? 1 : 0;
-	logdbg 'info', "case_insensitive=$case_insensitive for package $callpkg";
+  my $case_insensitive = $ignore{$callpkg} ? 1 : 0;
+  logdbg 'info', "case_insensitive=$case_insensitive for package $callpkg";
 
-	#
-	# If next argument is a HASH, then it's a set of extra switches that
-	# may alter our behaviour.  Parse them manually.
-	#
-	# Following are the defaults:
-	#
+  my $strict = 1;
+  my $inplace = 0;
+  my $extra;
 
-	my $strict = 1;			# Fatal error on unknown switches
-	my $inplace = 0;		# No inplace editing of arguments
-	my $extra;				# Don't return extra args by default
+  if (ref $_[0] eq 'HASH')
+  {
+    my $swref = shift;
 
-	if (ref $_[0] eq 'HASH') {
-		my $swref = shift;
+    my %set = (
+      '-strict'     => \$strict,
+      '-ignorecase' => \$case_insensitive,
+      '-inplace'    => \$inplace,
+      '-extra'      => \$extra,
+    );
 
-		my %set = (
-			-strict			=> \$strict,
-			-ignorecase		=> \$case_insensitive,
-			-inplace		=> \$inplace,
-			-extra			=> \$extra,
-		);
+    while (my ($sw, $val) = each %$swref)
+    {
+      my $vset = $set{lc($sw)};
+      logcroak "unknown switch $sw" unless ref $vset;
+      $$vset = $val;
+    }
 
-		while (my ($sw, $val) = each %$swref) {
-			my $vset = $set{lc($sw)};
-			logcroak "unknown switch $sw" unless ref $vset;
-			$$vset = $val;
-		}
+    # -extra defaults to the opposite of -strict
+    $extra = $strict ? 0 : 1 unless defined $extra;
 
-		#
-		# If they did not set -extra, compute suitable default: false
-		# when -strict, true otherwise.
-		#
+    if ($strict && $inplace)
+    {
+      logcarp "ignoring -inplace when -strict";
+      $inplace = 0;
+    }
 
-		$extra = $strict ? 0 : 1 unless defined $extra;
+    if ($strict && $extra)
+    {
+      logcarp "ignoring -extra when -strict";
+      $extra = 0;
+    }
+  }
 
-		#
-		# If strict, we ignore true settings for -inplace and -extra
-		#
+  # A single array reference lists arguments that are all optional
+  my @specs;
+  my $all_optional = 0;
 
-		if ($strict) {
-			if ($inplace) {
-				logcarp "ignoring -inplace when -strict";
-				$inplace = 0;
-			}
-			if ($extra) {
-				logcarp "ignoring -extra when -strict";
-				$extra = 0;
-			}
-		}
-	}
+  if (@_ == 1 && ref $_[0])
+  {
+    logcroak "must use an array reference for optional args" unless ref $_[0] eq 'ARRAY';
+    @specs = @{$_[0]};
+    $all_optional = 1;
+  }
+  else
+  {
+    @specs = @_;
+    logcroak "must supply an even amount of arguments in extend mode" if $extended && (@specs % 2);
+  }
 
-	#
-	# If we have one argument, it may be '[list]' or 'x'.
-	# In extended mode, we must have an even amount of arguments.
-	#
+  my @arg_specs = _parse_specs(\@specs, $extended, $all_optional, $case_insensitive);
 
-	my @specs;				# User specification list
-	my $all_optional = 0;	# True if all arguments are optional
+  if ($subname ne '')
+  {
+    my $code = _build_checker($subname, \@arg_specs, $case_insensitive, $strict, $inplace, $extra);
 
-	if (@_ == 1 && ref $_[0]) {
-		logcroak "must use an array reference for optional args"
-			unless ref $_[0] eq 'ARRAY';
-		@specs = @{$_[0]};
-		$all_optional = 1;
-	} else {
-		@specs = @_;
-		logcroak "must supply an even amount of arguments in extend mode"
-			if $extended && (@specs % 2);
-	}
+    if (defined $code)
+    {
+      $subcache{$subname} = $code;
+      logdbg 'info', "calling newly built subroutine $code";
+      return $code->($args);
+    }
+  }
 
-	#
-	# Parse our argument list and compile it into @args
-	#
+  logdbg 'info', "interpreting structure to validate arguments";
 
-	my %seen;
-	my @args;				# List of [name, type, is_optional, default]
+  return _check_args($args, \@arg_specs, $case_insensitive, $strict, $inplace, $extra);
+}
 
-	for (my $i = 0, my $step = $extended ? 2 : 1; $i < @specs; $i += $step) {
-		my $arg = $specs[$i];
-		my ($name, $type, $optional, $dflt);
-		if ($extended) {
-			$name = $arg;
-			my $spec = $specs[$i+1];
-			if (ref $spec) {
-				# Given as an array ref -> optional, with possible default
-				logcroak "specs for optional '$name' are $spec, expected ARRAY"
-					unless ref $spec eq 'ARRAY';
-				($type, $dflt) = @$spec;
-				$optional = 1;
-			} else {
-				# simple scalar is type, argument is mandatory
-				$type = $spec;
-				$optional = 0;
-			}
-		} else {
-			# Can be either "name" or "name=Type"
-			($name, $type) = $arg =~ /^-?(\w+)=(\S+)/;
-			$name = $arg unless defined $name;
-			$optional = $all_optional;
-		}
+#-----------------------------------------------------------------------------------------------------------------------
 
-		$name = lc($name) if $case_insensitive;
-		$name =~ s/^-//;
+# Compile the argument definitions into a list of [name, type, is_optional, default]
+sub _parse_specs
+{
+  my ($specs, $extended, $all_optional, $case_insensitive) = @_;
 
-		logcroak "argument name cannot be empty" if $name eq '';
-		logcroak "argument name must be scalar, not $name" if ref $name;
-		logcroak "duplicate argument definition for '$name'" if $seen{$name}++;
+  my %seen;
+  my @arg_specs;
+  my $step = $extended ? 2 : 1;
 
-		push(@args, [
-			$name,
-			defined($type) ? $type : undef,
-			$optional,
-			defined($dflt) ? $dflt : undef
-		]);
-	}
+  for (my $i = 0; $i < @$specs; $i += $step)
+  {
+    my $name = $specs->[$i];
+    my ($type, $optional, $dflt);
 
-	#
-	# If caching, generate the subroutine that will perform the checks.
-	#
-	# We use logxcroak to report errors to the caller of the caller
-	# of *getargs, i.e. the caller of the routine for which we're checking
-	# the arguments.
-	#
+    if ($extended)
+    {
+      my $spec = $specs->[$i + 1];
 
-	if ($subname ne '') {
-		my $lc = $case_insensitive ? 'lc' : '';
-		my $sub = &_q(<<'EOS');
-:sub {
-:	my $aref_orig = shift;
-:	my @result;
-:	my $cur;
-:	my $isthere;
-:	my $ctype;
-:	local $Getargs::Long::dflt;
-:	my $i = 0;
-EOS
-		$sub .= &_q(<<EOS);
-:	logxcroak 3, "expected an even number of arguments" if \@\$aref_orig % 2;
+      # An array reference means optional, with a possible default. A plain scalar is the type of a mandatory argument.
+      if (ref $spec)
+      {
+        logcroak "specs for optional '$name' are $spec, expected ARRAY" unless ref $spec eq 'ARRAY';
+        ($type, $dflt) = @$spec;
+        $optional = 1;
+      }
+      else
+      {
+        $type = $spec;
+        $optional = 0;
+      }
+    }
+    else
+    {
+      # Either "name" or "name=Type"
+      my $arg = $name;
+      ($name, $type) = $arg =~ /^-?(\w+)=(\S+)/;
+      $name = $arg unless defined $name;
+      $optional = $all_optional;
+    }
+
+    $name = lc($name) if $case_insensitive;
+    $name =~ s/^-//;
+
+    logcroak "argument name cannot be empty" if $name eq '';
+    logcroak "argument name must be scalar, not $name" if ref $name;
+    logcroak "duplicate argument definition for '$name'" if $seen{$name}++;
+
+    push @arg_specs, [$name, $type, $optional, $dflt];
+  }
+
+  return @arg_specs;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Validate the arguments by interpreting the argument definitions. Errors are reported with logxcroak 3, at the caller
+# of the routine whose arguments we check.
+sub _check_args
+{
+  my ($args, $arg_specs, $case_insensitive, $strict, $inplace, $extra) = @_;
+
+  # Work on a copy, unless editing the caller's arguments in place
+  $args = [@$args] if $extra && !$inplace;
+
+  logxcroak 3, "expected an even number of arguments" if @$args % 2;
+
+  my $i = 0;
+  my %args = map { ($i++ % 2) ? $_ : _key($_, $case_insensitive) } @$args;
+
+  _spot_dups($args, $case_insensitive, 3) if 2 * scalar(keys %args) != @$args;
+
+  # Where each argument is in @$args, so that it can be spliced out
+  my %idx;
+
+  if ($inplace || $extra)
+  {
+    for (my $j = 0; $j < @$args; $j += 2)
+    {
+      $idx{_key($args->[$j], $case_insensitive)} = $j;
+    }
+  }
+
+  my @result;
+
+  foreach my $arg (@$arg_specs)
+  {
+    my ($name, $type, $optional, $dflt) = @$arg;
+    my $cur;
+    my $isthere = 0;
+
+    if (exists $args{$name})
+    {
+      $isthere = 1;
+      my $val = delete $args{$name};
+      $cur = \$val;
+
+      if ($inplace || $extra)
+      {
+        my $idx = $idx{$name};
+        splice(@$args, $idx, 2);
+
+        while (my ($k, $v) = each %idx)
+        {
+          $idx{$k} -= 2 if $v > $idx;
+        }
+      }
+    }
+    elsif ($optional)
+    {
+      $cur = \$dflt if defined $dflt;
+    }
+    else
+    {
+      logxcroak 3, "mandatory argument '$name' missing";
+    }
+
+    push @result, defined($cur) ? $$cur : undef;
+
+    next if !defined $type || $type eq '';
+
+    if ($optional)
+    {
+      logxcroak 3, "argument '$name' cannot be undef" if $isthere && !defined $$cur;
+    }
+    else
+    {
+      logxcroak 3, "argument '$name' cannot be undef" unless defined $$cur;
+    }
+
+    next if $optional && !$isthere;
+
+    if ($type =~ /^[isn]$/)
+    {
+      logxcroak 3, "argument '$name' must be scalar (type '$type') but is $$cur" if ref $$cur;
+      next;
+    }
+
+    my $ctype = ref $$cur;
+    my $ok = UNIVERSAL::isa($$cur, 'UNIVERSAL') ? $$cur->isa($type) : $ctype eq $type;
+    logxcroak 3, "argument '$name' must be of type $type but is $ctype" unless $ok;
+  }
+
+  _spot_unknown(\%args, 3) if $strict && scalar keys %args;
+
+  push @result, @$args if $extra;
+
+  return @result;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# The argument name for an argument key: without a leading '-', and lowercased when case-insensitive
+sub _key
+{
+  my ($key, $case_insensitive) = @_;
+
+  $key = substr($key, 1) if $key =~ /^-/;
+  $key = lc($key) if $case_insensitive;
+
+  return $key;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Build and compile a routine that does what _check_args() does for one set of argument definitions. Returns undef if
+# the routine doesn't compile. Errors are reported with logxcroak 3, at the caller of the routine whose arguments we
+# check.
+sub _build_checker
+{
+  my ($subname, $arg_specs, $case_insensitive, $strict, $inplace, $extra) = @_;
+
+  my $lc = $case_insensitive ? 'lc' : '';
+
+  my $sub = _q(<<"EOS");
+:sub
+:{
+:  my \$aref_orig = shift;
+:  my \@result;
+:  my \$cur;
+:  my \$isthere;
+:  my \$ctype;
+:  local \$Getargs::Long::dflt;
+:  my \$i = 0;
+:  logxcroak 3, "expected an even number of arguments" if \@\$aref_orig % 2;
 :
-:	my \%args = map {
-:		(\$i++ % 2) ? \$_ : $lc(/^-/ ? substr(\$_, 1) : \$_) } \@\$aref_orig;
-EOS
-
-		# Sanity check: no argument can be given twice
-		$sub .= &_q(<<EOS);
-:	_spot_dups(\$aref_orig, $case_insensitive, 3)
-:		if 2 * scalar(keys \%args) != \@\$aref_orig;
+:  my \%args = map { (\$i++ % 2) ? \$_ : $lc(/^-/ ? substr(\$_, 1) : \$_) } \@\$aref_orig;
 :
-EOS
-		# Work on a copy if extra and no inplace
-		if ($extra && !$inplace) {
-			$sub .= &_q(<<'EOS');
-:	my $aref = [@$aref_orig];
-EOS
-		} else {
-			$sub .= &_q(<<'EOS');
-:	my $aref = $aref_orig;
-EOS
-		}
-
-		# Index arguments if inplace editing or extra
-		if ($inplace || $extra) {
-			$sub .= &_q(<<'EOS');
-:
-:	my $idx;
-:	my %idx;
-:	for (my $j = 0; $j < @$aref; $j += 2) {
-:		my $key = $aref->[$j];
-:		$key =~ s/^-//;
-EOS
-			$sub .= &_q(<<'EOS') if $case_insensitive;
-:		$key = lc($key);
-EOS
-			$sub .= &_q(<<'EOS');
-:		$idx{$key} = $j;
-:	}
-:
-EOS
-		}
-
-		foreach my $arg (@args) {
-			my ($name, $type, $optional, $dflt) = @$arg;
-			my $has_default = defined $dflt;
-			no warnings 'uninitialized';	# $type and $dflt may be undef
-			$sub .= &_q(<<EOS);
-:	# Argument [name=$name, type=$type, optional=$optional, dflt=$dflt]
-:	\$cur = undef;
-:	\$isthere = 0;
-:	if (exists \$args{$name}) {
-:		\$isthere = 1;
-:		my \$val = delete \$args{$name};
-:		\$cur = \\\$val;
-EOS
-			$sub .= &_q(<<EOS) if $inplace || $extra;
-:		# Splice argument out
-:		\$idx = \$idx{$name};
-EOS
-			$sub .= &_q(<<'EOS') if $inplace || $extra;
-:		splice(@$aref, $idx, 2);
-:		while (my ($k, $v) = each %idx) {
-:			$idx{$k} -= 2 if $v > $idx;
-:		}
-EOS
-			$sub .= &_q(<<'EOS');
-:	}
-EOS
-			if ($optional) {
-				if ($has_default) {
-					$sub .= &_q(<<EOS);
-:	else {
-:		eval {
-:			package Getargs::Long::_;
-:			no strict;
-:			\$Getargs::Long::dflt = 
-EOS
-					my $obj = Data::Dumper->new([$dflt], []);
-					$obj->Purity(1);
-					$sub .= $obj->Dumpxs;
-					$sub .= &_q(<<'EOS');
-:		};
-:		$cur = \$Getargs::Long::dflt;
-:	}
-EOS
-				}
-			} else {
-				$sub .= &_q(<<EOS);
-:	logxcroak 3, "mandatory argument '$name' missing" unless \$isthere;
-EOS
-			}
-			if ($type ne '') {
-				if ($optional) {
-					$sub .= &_q(<<EOS);
-:	logxcroak 3, "argument '$name' cannot be undef"
-:		if \$isthere && !defined \$\$cur;
-EOS
-				} else {
-					$sub .= &_q(<<EOS);
-:	logxcroak 3, "argument '$name' cannot be undef" unless defined \$\$cur;
-EOS
-				}
-				my $opt_is_there = $optional ? "\$isthere &&" : "";
-				if ($type =~ /^[isn]$/) {		# Make sure it's a scalar
-					# XXX Check that i is integer, s string and n natural
-					$sub .= &_q(<<EOS);
-:	logxcroak 3,
-:		"argument '$name' must be scalar (type '$type') but is \$\$cur"
-:		if $opt_is_there ref \$\$cur;
-EOS
-				} else {
-					$sub .= &_q(<<EOS);
-:	\$ctype = \$isthere ? ref \$\$cur : undef;
-:	logxcroak 3, "argument '$name' must be of type $type but is \$ctype"
-:		if $opt_is_there (UNIVERSAL::isa(\$\$cur, 'UNIVERSAL') ?
-:			!\$\$cur->isa('$type') :
-:			\$ctype ne '$type');
-EOS
-				}
-			}
-			$sub .= &_q(<<'EOS');
-:	push(@result, defined($cur) ? $$cur : undef);
-:
-EOS
-		}
-
-		# If we're strict, we must report unprocessed switches
-		$sub .= &_q(<<'EOS') if $strict;
-:
-:	_spot_unknown(\%args, 3) if scalar keys %args;
+:  _spot_dups(\$aref_orig, $case_insensitive, 3) if 2 * scalar(keys \%args) != \@\$aref_orig;
 :
 EOS
 
-		# Add extra unprocessed switches to the result list
-		$sub .= &_q(<<'EOS') if $extra;
-:	push(@result, @$aref);
+  # Work on a copy, unless editing the caller's arguments in place
+  if ($extra && !$inplace)
+  {
+    $sub .= _q(<<'EOS');
+:  my $aref = [@$aref_orig];
 EOS
-		$sub .= &_q(<<'EOS');
-:	return @result;
+  }
+  else
+  {
+    $sub .= _q(<<'EOS');
+:  my $aref = $aref_orig;
+EOS
+  }
+
+  if ($inplace || $extra)
+  {
+    $sub .= _q(<<'EOS');
+:
+:  my $idx;
+:  my %idx;
+:
+:  for (my $j = 0; $j < @$aref; $j += 2)
+:  {
+:    my $key = $aref->[$j];
+:    $key =~ s/^-//;
+EOS
+
+    $sub .= _q(<<'EOS') if $case_insensitive;
+:    $key = lc($key);
+EOS
+
+    $sub .= _q(<<'EOS');
+:    $idx{$key} = $j;
+:  }
+:
+EOS
+  }
+
+  foreach my $arg (@$arg_specs)
+  {
+    $sub .= _build_arg_check($arg, $inplace || $extra);
+  }
+
+  $sub .= _q(<<'EOS') if $strict;
+:
+:  _spot_unknown(\%args, 3) if scalar keys %args;
+:
+EOS
+
+  $sub .= _q(<<'EOS') if $extra;
+:  push(@result, @$aref);
+EOS
+
+  $sub .= _q(<<'EOS');
+:  return @result;
 :}
 EOS
-		logdbg 'debug', "anonymous subroutine: $sub";
-		my $code = eval $sub; ## no critic (ProhibitStringyEval)
-		if (chop($@)) {
-			logerr "can't create subroutine for checking args of $subname: $@";
-			logwarn "ignoring caching directive for $subname";
-		} else {
-			$subcache{$subname} = $code;
-			logdbg 'info', "calling newly built subroutine $code";
-			return &$code($args);
-		}
-	}
 
-	#
-	# No caching made, perform validation by interpreting the structure
-	#
-	# There is some unfortunate code duplication between the following checks
-	# and the above routine-construction logic.  Some place are identical,
-	# but the main argument processing loop is noticeably different, even
-	# though the same logic is used.
-	#
+  logdbg 'debug', "anonymous subroutine: $sub";
 
-	logdbg 'info', "interpreting structure to validate arguments";
+  my $code = eval $sub; ## no critic (ProhibitStringyEval)
+  return $code unless chop($@);
 
-	my @result;
-	my $cur;
-	my $ctype;
+  logerr "can't create subroutine for checking args of $subname: $@";
+  logwarn "ignoring caching directive for $subname";
 
-	my $i = 0;
-	my %args;
-
-	$args = [@$args] if $extra && !$inplace;	# Work on a copy
-
-	logxcroak 2, "expected an even number of arguments" if @$args % 2;
-
-	if ($case_insensitive) {
-		%args = map { ($i++ % 2) ? $_ : lc(/^-/ ? substr($_, 1) : $_) } @$args;
-	} else {
-		%args = map { ($i++ % 2) ? $_ :   (/^-/ ? substr($_, 1) : $_) } @$args;
-	}
-
-	# Sanity check: no argument can be given twice
-	_spot_dups($args, $case_insensitive, 2)
-		if 2 * scalar(keys %args) != @$args;
-
-	# Index arguments if inplace editing or extra
-	my %idx;
-	if ($inplace || $extra) {
-		for (my $j = 0; $j < @$args; $j += 2) {
-			my $key = $args->[$j];
-			$key =~ s/^-//;
-			$key = lc($key) if $case_insensitive;
-			$idx{$key} = $j;
-		}
-	}
-
-	# Process each argument
-	foreach my $arg (@args) {
-		my ($name, $type, $optional, $dflt) = @$arg;
-		my $cur;
-		my $isthere = 0;
-		if (exists $args{$name}) {
-			$isthere = 1;
-			my $val = delete $args{$name};
-			$cur = \$val;
-
-			# Splice argument out if requested
-			if ($inplace || $extra) {
-				my $idx = $idx{$name};
-				splice(@$args, $idx, 2);
-				while (my ($k, $v) = each %idx) {
-					$idx{$k} -= 2 if $v > $idx;
-				}
-			}
-		} elsif ($optional) {
-			$cur = \$dflt if defined $dflt;
-		} else {
-			logxcroak 2, "mandatory argument '$name' missing";
-		}
-
-		push(@result, defined($cur) ? $$cur : undef);
-		next if !defined $type || $type eq '';
-
-		if ($optional) {
-			logxcroak 2, "argument '$name' cannot be undef"
-				if $isthere && !defined $$cur;
-		} else {
-			logxcroak 2,
-				"argument '$name' cannot be undef" unless defined $$cur;
-		}
-
-		# XXX Check that i is integer, s string and n natural
-		if ($type =~ /^[isn]$/) {		# Make sure it's a scalar
-			logxcroak 2,
-				"argument '$name' must be scalar (type '$type') but is $$cur"
-				if (!$optional || $isthere) && ref $$cur;
-		} else {
-			my $ctype = $isthere ? ref $$cur : undef;
-			logxcroak 2, "argument '$name' must be of type $type but is $ctype"
-				if (!$optional || $isthere) &&
-					(UNIVERSAL::isa($$cur, 'UNIVERSAL') ?
-						!$$cur->isa($type) :
-						$ctype ne $type);
-		}
-	}
-
-	# If we're strict, we must report unprocessed switches
-	_spot_unknown(\%args, 2) if $strict && scalar keys %args;
-
-	# Add extra unprocessed switches to the result list
-	push(@result, @$args) if $extra;
-
-	return @result;
+  return;
 }
 
-#
-# _spot_dups
-#
-# Given a list of arguments in $aref, where we know there are duplicate "keys",
-# identify them and croak by listing the culprits.
-#
-sub _spot_dups {
-	my ($aref, $ignorecase, $level) = @_;
-	my %seen;
-	my @duplicates;
-	for (my $i = 0; $i < @$aref; $i += 2) {
-		my $key = $ignorecase ? lc($aref->[$i]) : $aref->[$i];
-		$key =~ s/^-//;
-		push(@duplicates, "-$key") if $seen{$key}++;
-	}
-	logconfess "bug in Getargs::Long -- should have found duplicates"
-		unless @duplicates;
-	logxcroak ++$level,
-		"multiple switches given for: " . join(", ", @duplicates);
+#-----------------------------------------------------------------------------------------------------------------------
+
+# The code that checks one argument, for _build_checker()
+sub _build_arg_check
+{
+  my ($arg, $splice) = @_;
+
+  my ($name, $type, $optional, $dflt) = @$arg;
+
+  # $type and $dflt may be undef
+  no warnings 'uninitialized'; ## no critic (ProhibitNoWarnings)
+
+  my $code = _q(<<"EOS");
+:  # Argument [name=$name, type=$type, optional=$optional, dflt=$dflt]
+:  \$cur = undef;
+:  \$isthere = 0;
+:
+:  if (exists \$args{$name})
+:  {
+:    \$isthere = 1;
+:    my \$val = delete \$args{$name};
+:    \$cur = \\\$val;
+EOS
+
+  $code .= _q(<<"EOS") if $splice;
+:    \$idx = \$idx{$name};
+:    splice(\@\$aref, \$idx, 2);
+:
+:    while (my (\$k, \$v) = each \%idx)
+:    {
+:      \$idx{\$k} -= 2 if \$v > \$idx;
+:    }
+EOS
+
+  $code .= _q(<<'EOS');
+:  }
+EOS
+
+  if ($optional && defined $dflt)
+  {
+    # Evaluate a dump of the default, to give each call its own copy
+    my $dumper = Data::Dumper->new([$dflt], []);
+    $dumper->Purity(1);
+
+    $code .= _q(<<'EOS');
+:  else
+:  {
+:    eval
+:    {
+:      package Getargs::Long::_;
+:      no strict;
+:      $Getargs::Long::dflt =
+EOS
+
+    $code .= $dumper->Dumpxs;
+
+    $code .= _q(<<'EOS');
+:    };
+:    $cur = \$Getargs::Long::dflt;
+:  }
+EOS
+  }
+
+  $code .= _q(<<"EOS") unless $optional;
+:  logxcroak 3, "mandatory argument '$name' missing" unless \$isthere;
+EOS
+
+  if ($type ne '')
+  {
+    if ($optional)
+    {
+      $code .= _q(<<"EOS");
+:  logxcroak 3, "argument '$name' cannot be undef" if \$isthere && !defined \$\$cur;
+EOS
+    }
+    else
+    {
+      $code .= _q(<<"EOS");
+:  logxcroak 3, "argument '$name' cannot be undef" unless defined \$\$cur;
+EOS
+    }
+
+    my $opt_is_there = $optional ? '$isthere &&' : '';
+
+    if ($type =~ /^[isn]$/)
+    {
+      $code .= _q(<<"EOS");
+:  logxcroak 3, "argument '$name' must be scalar (type '$type') but is \$\$cur" if $opt_is_there ref \$\$cur;
+EOS
+    }
+    else
+    {
+      $code .= _q(<<"EOS");
+:  \$ctype = \$isthere ? ref \$\$cur : undef;
+:  logxcroak 3, "argument '$name' must be of type $type but is \$ctype"
+:    if $opt_is_there (UNIVERSAL::isa(\$\$cur, 'UNIVERSAL') ? !\$\$cur->isa('$type') : \$ctype ne '$type');
+EOS
+    }
+  }
+
+  $code .= _q(<<'EOS');
+:  push(@result, defined($cur) ? $$cur : undef);
+:
+EOS
+
+  return $code;
 }
 
-#
-# _spot_unknown
-#
-# Report keys held in supplied hashref as unknown switches.
-#
-sub _spot_unknown {
-	my ($href, $level) = @_;
-	my @unprocessed = map { "-$_" } keys %$href;
-	my $es = @unprocessed == 1 ? '' : 'es';
-	logxcroak ++$level, "unknown switch$es: " . join(", ", @unprocessed);
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Croak listing the duplicate keys in an argument list we know has some
+sub _spot_dups
+{
+  my ($aref, $ignorecase, $level) = @_;
+
+  my %seen;
+  my @duplicates;
+
+  for (my $i = 0; $i < @$aref; $i += 2)
+  {
+    my $key = $ignorecase ? lc($aref->[$i]) : $aref->[$i];
+    $key =~ s/^-//;
+    push @duplicates, "-$key" if $seen{$key}++;
+  }
+
+  logconfess "bug in Getargs::Long -- should have found duplicates" unless @duplicates;
+  logxcroak ++$level, "multiple switches given for: " . join(', ', @duplicates);
+
+  return;
 }
 
-sub _q {
-	local $_ = shift;
-	s/^://gm;
-	return $_;
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Croak listing the keys of the hash as unknown switches
+sub _spot_unknown
+{
+  my ($href, $level) = @_;
+
+  my @unprocessed = map { "-$_" } keys %$href;
+  my $es = @unprocessed == 1 ? '' : 'es';
+  logxcroak ++$level, "unknown switch$es: " . join(', ', @unprocessed);
+
+  return;
 }
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Strip the leading ':' from each line of a here-document, which lets the generated code keep its indentation
+sub _q
+{
+  local $_ = shift;
+  s/^://gm;
+  return $_;
+}
+
+#-----------------------------------------------------------------------------------------------------------------------
 
 1;
 
@@ -658,7 +680,7 @@ parameter lists.
 
 The validation of arguments can be done by a structure-driven routine
 getargs() which is fine for infrequently called routines (but should be slower),
-or via a dedicated routine created and compiled on the fly the fist time it is
+or via a dedicated routine created and compiled on the fly the first time it is
 needed, by using the cgetargs() family (expected to be faster).
 
 The C<Log::Agent> module is used to report errors, which leaves to the
@@ -690,7 +712,7 @@ can't use the short form of getargs() and must therefore use xgetargs():
 That's quite simple and direct if you think of [] as "optional".  Note that
 we pass xgetargs() a I<reference> to @_.
 
-If we had all arguments mandatory and wished to nonethless benefit from the
+If we had all arguments mandatory and wished to nonetheless benefit from the
 named specification at call time to avoid having the caller remember the
 exact parameter ordering, we could write:
 
@@ -710,7 +732,7 @@ same data structures again and again:
  }
 
 If you call f() with an improper argument, logcroak() will be called to
-issue an exception from the persepective of the caller, i.e. pointing to the
+issue an exception from the perspective of the caller, i.e. pointing to the
 place f() is called instead of within f() at the getargs() call, which would
 be rather useless.
 
@@ -772,7 +794,7 @@ Example 4 -- Parsing options
 
 All the routines take a mandatory first argument, called I<arglist>,
 which is the array containing the named arguments for the routine
-(i.e. a succession of I<name> => I<value> tuples).  This array is implicitely
+(i.e. a succession of I<name> => I<value> tuples).  This array is implicitly
 passed as reference, and will usually be given as C<@_>.
 
 All the routines take an optional I<options> argument which comes in the
@@ -821,7 +843,7 @@ For instance:
     foo=My::Package   foo is a blessed object, inheriting from My::Package
     foo=ARRAY         foo is an ARRAY reference
 
-The rule for determing whether C<foo=X> means C<foo> is a reference C<X>
+The rule for determining whether C<foo=X> means C<foo> is a reference C<X>
 or C<foo> is an object whose class is an heir of C<X> depends on the
 argument value at runtime: if it is an unblessed ref, strict reference
 equality is expected.  If it is a blessed ref, type conformance is based
@@ -931,7 +953,7 @@ The I<type> is encoded as follows:
     ["TYPE"] optional ref of type TYPE, or heir of type TYPE
 
 For optional parameter, an optional second value may be inserted in the
-list to specify a default value.  For instance, the tupple:
+list to specify a default value.  For instance, the tuple:
 
     'y' => ['HASH', { a => 1, b => 2 }]
 
@@ -1008,7 +1030,7 @@ the above can be rewritten as:
 
     my ($x, $y, @extra) = getargs(@_, { -strict => 0 }, qw(x y));
 
-which will implicitely set -extra to be true.  This is usually what you
+which will implicitly set -extra to be true.  This is usually what you
 want when not strict, i.e. get at the other parameters.  Assuming we
 were writing the above for a function f(), calling:
 
@@ -1024,7 +1046,7 @@ option to edit @_ inplace.
 =item -ignorecase
 
 Turn case-insensitive named parameters.  False by default.  Actually, if
-not explicitely specified, the default setting depends on the way
+not explicitly specified, the default setting depends on the way
 C<Getargs::Long> was imported within the package scope.  If you said:
 
     use Getargs::Long;
@@ -1072,7 +1094,7 @@ L<https://github.com/coppit/getargs-long/issues>.
 =head1 RELATED MODULE
 
 See L<Params::Validate> for another take at parameter validation.  It is
-a completely independant module, developped by Dave Rolsky, which may
+a completely independent module, developed by Dave Rolsky, which may
 also interest you.  Its interface and purpose are different though.
 
 =head1 LICENSE
@@ -1083,7 +1105,7 @@ details.
 
 =head1 AUTHOR
 
-The original code (written before September 15, 2004) was written by 
+The original code (written before September 15, 2004) was written by
 Raphael Manfredi E<lt>Raphael_Manfredi@pobox.comE<gt>.
 
 Maintenance of this module is now being done by David Coppit
