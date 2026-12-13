@@ -171,7 +171,7 @@ sub _getargs
   else
   {
     @specs = @_;
-    logcroak "must supply an even amount of arguments in extend mode" if $extended && (@specs % 2);
+    logcroak "must supply an even amount of arguments in extended mode" if $extended && (@specs % 2);
   }
 
   my @arg_specs = _parse_specs(\@specs, $extended, $all_optional, $case_insensitive);
@@ -235,11 +235,12 @@ sub _parse_specs
       $optional = $all_optional;
     }
 
+    logcroak "argument name must be scalar, not $name" if ref $name;
+
     $name = lc($name) if $case_insensitive;
     $name =~ s/^-//;
 
     logcroak "argument name cannot be empty" if $name eq '';
-    logcroak "argument name must be scalar, not $name" if ref $name;
     logcroak "duplicate argument definition for '$name'" if $seen{$name}++;
 
     push @arg_specs, [$name, $type, $optional, $dflt];

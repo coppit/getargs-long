@@ -13,6 +13,8 @@ Revision history for Getargs-Long
     and allow calling them in an eval
   - Check the 'i' and 'n' types: 'i' now requires an integer and 'n' a
     number, as the documentation promised, instead of any scalar
+  - Reject a reference as an argument name, which the check for it missed,
+    and fix "extend mode" in an error message
 
 1.1100  2026-12-07
   - Fix minimum perl version

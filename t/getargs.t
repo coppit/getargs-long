@@ -1,7 +1,7 @@
 #!./perl
 
 use Getargs::Long;
-use Test::More tests => 26;
+use Test::More tests => 28;
 
 package BAR;
 
@@ -82,3 +82,9 @@ foreach my $f (\&nums, \&cnums) {
 	eval { $f->(n => []) };
 	like($@,qr/'n' must be scalar/);
 }
+
+# Argument definitions
+eval { my @a; xgetargs(@a, [] => 'i') };
+like($@,qr/Argument name must be scalar, not ARRAY/);
+eval { my @a; xgetargs(@a, 'x') };
+like($@,qr/even amount of arguments in extended mode/);
