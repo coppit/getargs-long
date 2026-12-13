@@ -1,7 +1,7 @@
 #!./perl
 
 use Getargs::Long;
-use Test::More tests => 28;
+use Test::More tests => 31;
 
 package BAR;
 
@@ -88,3 +88,11 @@ eval { my @a; xgetargs(@a, [] => 'i') };
 like($@,qr/Argument name must be scalar, not ARRAY/);
 eval { my @a; xgetargs(@a, 'x') };
 like($@,qr/even amount of arguments in extended mode/);
+
+# Errors are reported where the routine was called, not at its getargs() call
+eval { try(-x => 1) }; my $line = __LINE__;
+like($@,qr/missing at \S+ line $line\.$/);
+eval { tryc(-t => 1) }; $line = __LINE__;
+like($@,qr/must be of type FOO but is not a reference at \S+ line $line\.$/);
+eval { tryc(-t => $FOO, -bogus => 1) }; $line = __LINE__;
+like($@,qr/Unknown switch: -bogus at \S+ line $line\.$/);

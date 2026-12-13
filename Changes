@@ -19,6 +19,10 @@ Revision history for Getargs-Long
     compiling Perl code for each cgetargs() and cxgetargs() call site, which
     removes the Data::Dumper dependency and keeps code references given as
     defaults instead of replacing them with a dummy routine
+  - Report errors with die() and Carp instead of Log::Agent, which is no
+    longer needed. Errors end in a period, as Perl's own do, warnings no
+    longer start with "WARNING:", and unknown switches are listed in sorted
+    order
 
 1.1100  2026-12-07
   - Fix minimum perl version

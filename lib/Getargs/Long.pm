@@ -4,8 +4,8 @@ use 5.008001;
 use strict;
 use warnings;
 
+use Carp;
 use Exporter;
-use Log::Agent;
 use Scalar::Util qw(blessed looks_like_number);
 use Storable qw(dclone);
 
@@ -36,12 +36,10 @@ sub import
   if (@syms == @_)
   {
     delete $ignore{$callpkg};
-    logdbg 'info', "will process arguments case-sensitively in $callpkg";
   }
   else
   {
     $ignore{$callpkg} = 1;
-    logdbg 'info', "will process arguments case-insensitively in $callpkg";
   }
 
   Getargs::Long->export_to_level(1, $module, @syms);
@@ -103,7 +101,7 @@ sub _getargs
 {
   my ($callpkg, $extended, $cache_key, $args) = splice(@_, 0, 4);
 
-  logconfess "first argument must be a reference to the argument list" unless ref $args eq 'ARRAY';
+  confess "First argument must be a reference to the argument list" unless ref $args eq 'ARRAY';
 
   if ($cache_key ne '' && $cache{$cache_key})
   {
@@ -111,7 +109,6 @@ sub _getargs
   }
 
   my $case_insensitive = $ignore{$callpkg} ? 1 : 0;
-  logdbg 'info', "case_insensitive=$case_insensitive for package $callpkg";
 
   my $strict = 1;
   my $inplace = 0;
@@ -131,7 +128,7 @@ sub _getargs
     while (my ($sw, $val) = each %$swref)
     {
       my $vset = $set{lc($sw)};
-      logcroak "unknown switch $sw" unless ref $vset;
+      croak "Unknown switch $sw" unless ref $vset;
       $$vset = $val;
     }
 
@@ -140,13 +137,13 @@ sub _getargs
 
     if ($strict && $inplace)
     {
-      logcarp "ignoring -inplace when -strict";
+      carp "Ignoring -inplace when -strict";
       $inplace = 0;
     }
 
     if ($strict && $extra)
     {
-      logcarp "ignoring -extra when -strict";
+      carp "Ignoring -extra when -strict";
       $extra = 0;
     }
   }
@@ -157,14 +154,14 @@ sub _getargs
 
   if (@_ == 1 && ref $_[0])
   {
-    logcroak "must use an array reference for optional args" unless ref $_[0] eq 'ARRAY';
+    croak "Must use an array reference for optional args" unless ref $_[0] eq 'ARRAY';
     @specs = @{$_[0]};
     $all_optional = 1;
   }
   else
   {
     @specs = @_;
-    logcroak "must supply an even amount of arguments in extended mode" if $extended && (@specs % 2);
+    croak "Must supply an even amount of arguments in extended mode" if $extended && (@specs % 2);
   }
 
   my @arg_specs = _parse_specs(\@specs, $extended, $all_optional, $case_insensitive);
@@ -205,7 +202,7 @@ sub _parse_specs
       # An array reference means optional, with a possible default. A plain scalar is the type of a mandatory argument.
       if (ref $spec)
       {
-        logcroak "specs for optional '$name' are $spec, expected ARRAY" unless ref $spec eq 'ARRAY';
+        croak "Specs for optional '$name' are $spec, expected ARRAY" unless ref $spec eq 'ARRAY';
         ($type, $dflt) = @$spec;
         $optional = 1;
       }
@@ -224,13 +221,13 @@ sub _parse_specs
       $optional = $all_optional;
     }
 
-    logcroak "argument name must be scalar, not $name" if ref $name;
+    croak "Argument name must be scalar, not $name" if ref $name;
 
     $name = lc($name) if $case_insensitive;
     $name =~ s/^-//;
 
-    logcroak "argument name cannot be empty" if $name eq '';
-    logcroak "duplicate argument definition for '$name'" if $seen{$name}++;
+    croak "Argument name cannot be empty" if $name eq '';
+    croak "Duplicate argument definition for '$name'" if $seen{$name}++;
 
     push @arg_specs, [$name, $type, $optional, $dflt];
   }
@@ -241,8 +238,7 @@ sub _parse_specs
 #-----------------------------------------------------------------------------------------------------------------------
 
 # Check the arguments against the argument definitions. Defaults are copied first if $copy_defaults is true, so that
-# each call to a cached checker gets its own. Errors are reported with logxcroak 3, at the caller of the routine whose
-# arguments we check.
+# each call to a cached checker gets its own.
 sub _check_args
 {
   my ($args, $arg_specs, $case_insensitive, $strict, $inplace, $extra, $copy_defaults) = @_;
@@ -250,12 +246,12 @@ sub _check_args
   # Work on a copy, unless editing the caller's arguments in place
   $args = [@$args] if $extra && !$inplace;
 
-  logxcroak 3, "expected an even number of arguments" if @$args % 2;
+  _croak_for_caller("Expected an even number of arguments") if @$args % 2;
 
   my $i = 0;
   my %args = map { ($i++ % 2) ? $_ : _key($_, $case_insensitive) } @$args;
 
-  _spot_dups($args, $case_insensitive, 3) if 2 * scalar(keys %args) != @$args;
+  _spot_dups($args, $case_insensitive) if 2 * scalar(keys %args) != @$args;
 
   # Where each argument is in @$args, so that it can be spliced out
   my %idx;
@@ -295,7 +291,7 @@ sub _check_args
     }
     elsif (!$optional)
     {
-      logxcroak 3, "mandatory argument '$name' missing";
+      _croak_for_caller("Mandatory argument '$name' missing");
     }
     elsif (defined $dflt)
     {
@@ -306,29 +302,22 @@ sub _check_args
 
     next if !defined $type || $type eq '';
 
-    if ($optional)
-    {
-      logxcroak 3, "argument '$name' cannot be undef" if $isthere && !defined $$cur;
-    }
-    else
-    {
-      logxcroak 3, "argument '$name' cannot be undef" unless defined $$cur;
-    }
-
     next if $optional && !$isthere;
+
+    _croak_for_caller("Argument '$name' cannot be undef") unless defined $$cur;
 
     if ($type =~ /^[isn]$/)
     {
       my $expected = _scalar_type_error($type, $$cur);
-      logxcroak 3, "argument '$name' must be $expected (type '$type') but is $$cur" if defined $expected;
+      _croak_for_caller("Argument '$name' must be $expected (type '$type') but is $$cur") if defined $expected;
       next;
     }
 
     my $ok = blessed($$cur) ? $$cur->isa($type) : ref $$cur eq $type;
-    logxcroak 3, "argument '$name' must be of type $type but is " . _describe_type($$cur) unless $ok;
+    _croak_for_caller("Argument '$name' must be of type $type but is " . _describe_type($$cur)) unless $ok;
   }
 
-  _spot_unknown(\%args, 3) if $strict && scalar keys %args;
+  _spot_unknown(\%args) if $strict && scalar keys %args;
 
   push @result, @$args if $extra;
 
@@ -393,7 +382,7 @@ sub _describe_type
 # Croak listing the duplicate keys in an argument list we know has some
 sub _spot_dups
 {
-  my ($aref, $ignorecase, $level) = @_;
+  my ($aref, $ignorecase) = @_;
 
   my %seen;
   my @duplicates;
@@ -405,8 +394,8 @@ sub _spot_dups
     push @duplicates, "-$key" if $seen{$key}++;
   }
 
-  logconfess "bug in Getargs::Long -- should have found duplicates" unless @duplicates;
-  logxcroak ++$level, "multiple switches given for: " . join(', ', @duplicates);
+  confess "Bug in Getargs::Long -- should have found duplicates" unless @duplicates;
+  _croak_for_caller("Multiple switches given for: " . join(', ', @duplicates));
 
   return;
 }
@@ -416,16 +405,35 @@ sub _spot_dups
 # Croak listing the keys of the hash as unknown switches
 sub _spot_unknown
 {
-  my ($href, $level) = @_;
+  my $href = shift;
 
-  my @unprocessed = map { "-$_" } keys %$href;
+  my @unprocessed = map { "-$_" } sort keys %$href;
   my $es = @unprocessed == 1 ? '' : 'es';
-  logxcroak ++$level, "unknown switch$es: " . join(', ', @unprocessed);
+  _croak_for_caller("Unknown switch$es: " . join(', ', @unprocessed));
 
   return;
 }
 
 #-----------------------------------------------------------------------------------------------------------------------
+
+#-----------------------------------------------------------------------------------------------------------------------
+
+# Die with the message, reported at the place the routine whose arguments we check was called from. Carp's croak()
+# would report the getargs() call inside that routine instead.
+sub _croak_for_caller
+{
+  my $message = shift;
+
+  # Skip our own frames, to the getargs() call
+  my $level = 0;
+  $level++ while (caller($level))[0] eq __PACKAGE__;
+
+  # One frame further out, unless getargs() was called outside any subroutine
+  my (undef, $file, $line) = caller($level + 1);
+  (undef, $file, $line) = caller($level) unless defined $file;
+
+  die "$message at $file line $line.\n";
+}
 
 #-----------------------------------------------------------------------------------------------------------------------
 
@@ -495,11 +503,11 @@ parameter lists.
 
 The getargs() family parses the argument definitions on every call, which is
 fine for infrequently called routines.  The cgetargs() family parses them the
-first time and caches the result, which is about twice as fast.
+first time and caches the result, which is up to twice as fast.
 
-The C<Log::Agent> module is used to report errors, which leaves to the
-application the choice of the final logging method: to a file, to
-STDERR, or to syslog.
+Errors in the arguments are reported with die(), from the perspective of
+the caller of your routine.  Errors in the argument definitions are
+reported with Carp's croak(), from the perspective of the getargs() call.
 
 =head1 EXAMPLES
 
@@ -545,8 +553,8 @@ structures again and again:
      # code of f
  }
 
-If you call f() with an improper argument, logcroak() will be called to
-issue an exception from the perspective of the caller, i.e. pointing to the
+If you call f() with an improper argument, an exception is thrown from the
+perspective of the caller, i.e. pointing to the
 place f() is called instead of within f() at the getargs() call, which would
 be rather useless.
 
@@ -925,7 +933,7 @@ E<lt>david@coppit.orgE<gt>.
 
 =head1 SEE ALSO
 
-L<Log::Agent>, L<Params::Validate>
+L<Params::Validate>
 
 =cut
 
