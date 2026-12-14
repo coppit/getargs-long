@@ -1,6 +1,6 @@
 Revision history for Getargs-Long
 
-1.1101  Not Released
+1.1101  2026-12-14
   - Restyle the code: 120-column lines, two-space indents, separator
     comments, early returns, and the argument checking split out of
     _getargs() into smaller routines

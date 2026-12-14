@@ -11,7 +11,7 @@ use Storable qw(dclone);
 
 our @ISA = qw(Exporter);
 
-our $VERSION = '1.1100';
+our $VERSION = '1.1101';
 
 our @EXPORT = qw(getargs cgetargs xgetargs cxgetargs);
 
