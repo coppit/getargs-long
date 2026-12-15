@@ -1,5 +1,11 @@
 Revision history for Getargs-Long
 
+1.1102  Not Released
+  - Replace the Free Software Foundation's old postal address in LICENSE with
+    its web addresses, as in the FSF's current license text. Thanks to
+    pghmcfc for the report.
+    https://github.com/coppit/filehandle-unget/issues/9
+
 1.1101  2026-12-14
   - Restyle the code: 120-column lines, two-space indents, separator
     comments, early returns, and the argument checking split out of
